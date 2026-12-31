@@ -1,0 +1,233 @@
+From b8962a6491b5c85251dabee75a9c643bedcf3b6c Mon Sep 17 00:00:00 2001
+From: Khargosxh18 <khargosxh18@gmail.com>
+Date: Wed, 30 Sep 2026 19:54:37 +0000
+Subject: [PATCH 10/24] recovery: use the payload's declared Super group size
+ for high-speed flash
+
+The group rebuild used to read the group's maximum size from the Super
+metadata already on the device. If a previous ROM (e.g. a port/mod ROM)
+had changed that budget, a perfectly valid ROM looked "too big" and the
+flash was refused. update_engine avoids this by taking the group size
+from the new payload's own manifest; do the same here.
+
+- ProbeHighSpeedPayload() reads DynamicPartitionMetadata.groups from
+  the manifest and returns the group's bare name and declared size
+- abort in the probe, before anything is touched, if a logical
+  partition is listed in no group, in two groups, or the logical
+  partitions span more than one group
+- Rebuild_Logical_Group_For_High_Speed_Flash() takes the declared
+  name and size: it checks that declared_name + slot suffix equals the
+  device's live group name (refuses to guess otherwise) and then
+  rebuilds the target slot's group at the declared size
+- if the payload declares no size, keep the old behavior of using the
+  device's current size
+- all checks run before the first destructive step; metadata is only
+  written by UpdatePartitionTable() after every partition was laid out
+- log the physical partitions' primary block device path before the
+  slot-suffix guard in ResolvePhysicalTarget()
+- fix the malformed hs_map_missing gui_err string (missing '=')
+
+Signed-off-by: Khargosxh18 <khargosxh18@gmail.com>
+---
+ partitionmanager.cpp      | 30 +++++++++++++++
+ partitions.hpp            |  1 +
+ twrpinstall/twinstall.cpp | 77 ++++++++++++++++++++++++++++++++++++---
+ 3 files changed, 102 insertions(+), 6 deletions(-)
+
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index f4bc1721..2bdfca15 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -3475,9 +3475,19 @@ bool Ensure_Logical_Partition_Writable(TWPartitionManager* manager, TWPartition*
+ // group and re-adds them all at once, sized exactly for what's about to
+ // be flashed. Same thing update_engine itself does at the start of a
+ // normal OTA (see PreparePartitionsForUpdate in its own logs).
++//
++// declared_group_name / declared_group_size come from the payload's own
++// manifest (DynamicPartitionMetadata.groups): the name is unsuffixed, the
++// size is the budget this ROM was built for. When given, that size is used
++// instead of whatever the metadata currently on the device says, so a
++// stale or shrunken group budget left by a previous ROM can't make a
++// perfectly valid ROM look too big. If the live group's name doesn't match
++// the declared one we stop rather than guess. Pass an empty name / 0 to
++// keep the old behavior of trusting the live metadata.
+ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
+ 		const std::string& slot_suffix,
+ 		const std::vector<std::pair<std::string, uint64_t>>& partitions,
++		const std::string& declared_group_name, uint64_t declared_group_size,
+ 		std::map<std::string, std::string>* mapped_paths) {
+ 	if (mapped_paths)
+ 		mapped_paths->clear();
+@@ -3527,6 +3537,26 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
+ 	}
+ 	uint64_t group_max_size = group->maximum_size();
+ 
++	// everything above is read-only; nothing has been touched yet, so these
++	// checks can still bail out for free
++	if (!declared_group_name.empty() && declared_group_size > 0) {
++		const std::string declared_full_name = declared_group_name + slot_suffix;
++		if (group_name != declared_full_name) {
++			LOGERR("Payload declares group '%s' but the device's partitions are in group '%s' -- refusing to guess\n",
++				declared_full_name.c_str(), group_name.c_str());
++			gui_err("The Super partition group on this device doesn't match the one this ROM declares. Nothing was changed.");
++			return false;
++		}
++		if (declared_group_size != group_max_size)
++			LOGINFO("Group '%s': using the payload's declared size %llu instead of the device's current %llu\n",
++				group_name.c_str(), (unsigned long long)declared_group_size,
++				(unsigned long long)group_max_size);
++		group_max_size = declared_group_size;
++	} else {
++		LOGINFO("Group '%s': payload declared no group size, keeping the device's current %llu\n",
++			group_name.c_str(), (unsigned long long)group_max_size);
++	}
++
+ 	// release any of these that happen to be mapped right now -- can't
+ 	// touch their metadata while they're mapped
+ 	for (auto& kv : partitions)
+diff --git a/partitions.hpp b/partitions.hpp
+index 6b8f8182..fd8f8cd2 100644
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -423,6 +423,7 @@ public:
+ 	bool Flash_Image(string& path, string& filename);                         // Flashes an image to a selected partition from the partition list
+ 	bool Rebuild_Logical_Group_For_High_Speed_Flash(const std::string& slot_suffix,
+ 		const std::vector<std::pair<std::string, uint64_t>>& partitions,
++		const std::string& declared_group_name, uint64_t declared_group_size,
+ 		std::map<std::string, std::string>* mapped_paths = nullptr);       // rebuilds a Super group in one pass for a full-payload high-speed flash, avoiding the sequential-resize starvation problem
+ 	bool Flash_Repacked_Image(string& path, string& filename, bool recovery); // Reflash repacked image...
+ 	
+diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
+index 21c501a3..b3e059f3 100755
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -348,6 +348,14 @@ struct HighSpeedPartitionPlan {
+ 	bool is_logical = false;   // true if this one lives in Super (needs the group rebuild)
+ };
+ 
++// the dynamic-partition group the payload's manifest puts the logical
++// partitions in. name is bare (no slot suffix), size is the budget the ROM
++// was built for. empty/0 means the manifest didn't say.
++struct HighSpeedGroupSpec {
++	std::string name;
++	uint64_t size = 0;
++};
++
+ uint64_t ReadBigEndian64(const uint8_t* p) {
+ 	uint64_t v = 0;
+ 	for (int i = 0; i < 8; i++)
+@@ -471,6 +479,7 @@ bool ResolvePhysicalTarget(const HighSpeedPartitionPlan& part, const std::string
+ 		LOGERR("high-speed: no block device known for '%s'\n", part.name.c_str());
+ 		return false;
+ 	}
++	LOGINFO("high-speed: '%s' primary block device is '%s'\n", part.name.c_str(), base.c_str());
+ 	auto ends_with = [&](const char* suf) {
+ 		return base.size() > 2 && base.compare(base.size() - 2, 2, suf) == 0;
+ 	};
+@@ -534,8 +543,10 @@ bool OpTypeIsSupported(chromeos_update_engine::InstallOperation::Type type) {
+ // manifest, so we know which partitions exist and whether anything in
+ // there is a format we can't handle -- before touching disk at all
+ bool ProbeHighSpeedPayload(const std::string& package_path, ZipArchiveHandle zip,
+-                            std::vector<HighSpeedPartitionPlan>* plan) {
++                            std::vector<HighSpeedPartitionPlan>* plan,
++                            HighSpeedGroupSpec* group_spec) {
+ 	plan->clear();
++	*group_spec = HighSpeedGroupSpec();
+ 
+ 	ZipEntry64 payload_entry;
+ 	if (FindEntry(zip, "payload.bin", &payload_entry) != 0) {
+@@ -665,7 +676,59 @@ bool ProbeHighSpeedPayload(const std::string& package_path, ZipArchiveHandle zip
+ 		plan->push_back(std::move(entry));
+ 	}
+ 
+-	return !plan->empty();
++	if (plan->empty())
++		return false;
++
++	// which Super group does the payload say the logical partitions live
++	// in, and how big is its budget? all of them must be in ONE group --
++	// the rebuild handles exactly one, so anything else stops here, before
++	// anything on the device is touched
++	bool any_logical = false;
++	for (const auto& entry : *plan)
++		any_logical = any_logical || entry.is_logical;
++	if (any_logical) {
++		if (!manifest.has_dynamic_partition_metadata()) {
++			LOGINFO("high-speed probe: payload has no dynamic partition metadata, keeping the device's current group size\n");
++		} else {
++			const chromeos_update_engine::DynamicPartitionGroup* chosen = nullptr;
++			for (const auto& entry : *plan) {
++				if (!entry.is_logical)
++					continue;
++				const chromeos_update_engine::DynamicPartitionGroup* owner = nullptr;
++				for (const auto& g : manifest.dynamic_partition_metadata().groups()) {
++					for (const auto& n : g.partition_names()) {
++						if (n != entry.name)
++							continue;
++						if (owner && owner != &g) {
++							LOGERR("high-speed probe: partition '%s' is listed in more than one group\n",
++								entry.name.c_str());
++							return false;
++						}
++						owner = &g;
++					}
++				}
++				if (!owner) {
++					LOGERR("high-speed probe: logical partition '%s' isn't listed in any dynamic partition group\n",
++						entry.name.c_str());
++					return false;
++				}
++				if (chosen && chosen != owner) {
++					LOGERR("high-speed probe: the logical partitions span more than one group ('%s' and '%s'), not supported\n",
++						chosen->name().c_str(), owner->name().c_str());
++					return false;
++				}
++				chosen = owner;
++			}
++			if (chosen) {
++				group_spec->name = chosen->name();
++				group_spec->size = chosen->size();
++				LOGINFO("high-speed probe: payload declares group '%s' with size %llu\n",
++					group_spec->name.c_str(), (unsigned long long)group_spec->size);
++			}
++		}
++	}
++
++	return true;
+ }
+ 
+ }  // namespace
+@@ -701,8 +764,9 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 
+ 	gui_print("High-speed flash: reading the payload...\n");
+ 	std::vector<HighSpeedPartitionPlan> plan;
+-	if (!ProbeHighSpeedPayload(package, zip, &plan)) {
+-		gui_err("hs_probe_failed=This package doesn't work with high-speed flash (delta payload or an operation type we can't decode). Turn off high-speed flash for this package and try again.");
++	HighSpeedGroupSpec group_spec;
++	if (!ProbeHighSpeedPayload(package, zip, &plan, &group_spec)) {
++		gui_err("hs_probe_failed=This package doesn't work with high-speed flash (delta payload, an operation type we can't decode, or inconsistent Super group info). Turn off high-speed flash for this package and try again.");
+ 		return HighSpeedResult::kAborted;
+ 	}
+ 
+@@ -817,7 +881,8 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 		}
+ 		if (!logical_sizes.empty())
+ 			gui_print("High-speed flash: laying out the Super partitions for slot %s...\n", target_slot.c_str());
+-		if (!PartitionManager.Rebuild_Logical_Group_For_High_Speed_Flash(target_suffix, logical_sizes, &mapped_paths)) {
++		if (!PartitionManager.Rebuild_Logical_Group_For_High_Speed_Flash(target_suffix, logical_sizes,
++			group_spec.name, group_spec.size, &mapped_paths)) {
+ 			gui_err(("hs_group_rebuild_failed=Couldn't lay out the Super partition group for this ROM. The slot you booted from wasn't touched and the active slot wasn't changed; slot " +
+ 				target_slot + " may be incomplete. See the log above for details.").c_str());
+ 			return HighSpeedResult::kAborted;
+@@ -831,7 +896,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 		auto it = mapped_paths.find(part.name);
+ 		if (it == mapped_paths.end()) {
+ 			LOGERR("high-speed: no mapped node was returned for '%s'\n", part.name.c_str());
+-			gui_err(("hs_map_missing='" + part.name + "' wasn't mapped after the Super layout. Nothing has been extracted; the active slot wasn't changed.").c_str());
++			gui_err(("hs_map_missing=The partition '" + part.name + "' wasn't mapped after the Super layout. Nothing has been extracted; the active slot wasn't changed.").c_str());
+ 			return HighSpeedResult::kAborted;
+ 		}
+ 		std::string node;
+-- 
+2.43.0
+

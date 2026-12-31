@@ -16,7 +16,7 @@ on:
         description: "Select Device Tree repository"
         required: true
         type: choice
-        default: https://github.com/AzzyC/ofox_device_xiaomi_peridot
+        default: https://gitlab.com/OrangeFox/device/peridot_new
         options:
           - https://github.com/AzzyC/ofox_device_xiaomi_peridot
           - https://gitlab.com/OrangeFox/device/peridot_new
@@ -24,12 +24,11 @@ on:
       device_tree_branch:
         description: "Select Device Tree branch"
         required: true
-        default: "fox_16.0"
+        default: "fox_14.1"
         type: choice
         options:
           - "fox_14.1"
           - "auto-dfe"
-          - "fox_16.0"
 
       build_type:
         description: "Select OrangeFox Build Type"
@@ -48,18 +47,9 @@ on:
         type: string
         default: ""
 
-      notification_mode:
-        description: "Select Telegram notification mode"
-        required: true
-        type: choice
-        default: quiet
-        options:
-          - quiet
-          - loud
 
 jobs:
   build:
-    if: github.event.repository.owner.id == github.event.sender.id
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -72,7 +62,6 @@ jobs:
       DEVICE_PATH: device/xiaomi/peridot
       DEVICE_NAME: peridot
       BUILD_TARGET: recovery
-      TELEGRAM_CHAT_ID: ${{ inputs.notification_mode == 'quiet' && '-1002917930475' || '-1001480977582' }}
       TZ: Europe/London
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -83,34 +72,22 @@ jobs:
 
     # Cleanup The Actions Workspace Using Custom Composite Run Actions
     - name: Cleanup
-      uses: rokibhasansagar/slimhub_actions@main
-
-    - name: Create Telegram sender script
-      run: |
-        cat <<'EOF' > /tmp/send_msg.sh
-        #!/bin/bash
-        MSG="$(printf '%b' "$1")"
-        curl -s --fail \
-          -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
-          -d chat_id="${{ env.TELEGRAM_CHAT_ID }}" \
-          -d text="$MSG" \
-          -d parse_mode="Markdown" \
-          -d disable_web_page_preview=true \
-        > /dev/null 2>&1 || true
-        EOF
-        chmod +x /tmp/send_msg.sh
+      uses: rokibhasansagar/slimhub_actions@c2a6e4317d3de2b623ac7395b05e9d2149e8289b
 
     - name: Initialize workspace
       run: |
-        /tmp/send_msg.sh "🚀 *Starting OrangeFox build* for \`${{ env.DEVICE_NAME }}\` (\`${{ env.DEVICE_TREE_BRANCH }}\`)\n🔗 [View Workflow Run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})"
         mkdir workspace
         cd workspace
         echo "workspace-folder=$(pwd)" >> $GITHUB_OUTPUT
       id: pwd
 
+    - name: Check out this repository (High-speed flash patches)
+      uses: actions/checkout@v4
+      with:
+        path: builder
+
     - name: Prepare the build environment
       run: |
-        /tmp/send_msg.sh "🧩 Preparing build environment..."
         curl -fL -O "https://gitlab.com/OrangeFox/misc/scripts/-/raw/master/setup/android_build_env.sh"
         sudo bash android_build_env.sh
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
@@ -131,7 +108,6 @@ jobs:
 
     - name: Sync OrangeFox sources and minimal manifest
       run: |
-        /tmp/send_msg.sh "🌐 Syncing OrangeFox sources..."
         cd ${{ steps.pwd.outputs.workspace-folder }}
         git clone --depth=1 ${{ env.SYNC_URL }}
         cd sync
@@ -145,12 +121,10 @@ jobs:
         RECOVERY_COMMIT=$(git rev-parse --short=7 HEAD)
         echo "RECOVERY_COMMIT=$RECOVERY_COMMIT" >> $GITHUB_OUTPUT
         echo "Latest bootable/recovery commit: $RECOVERY_COMMIT"
-        /tmp/send_msg.sh "🔁 bootable/recovery: [${RECOVERY_COMMIT}](https://gitlab.com/OrangeFox/bootable/Recovery/tree/${RECOVERY_COMMIT})"
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Clone device tree
       run: |
-        /tmp/send_msg.sh "🌲 Cloning device tree for \`${{ env.DEVICE_NAME }}\`..."
         cd ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}
         git clone --depth=1 ${{ env.DEVICE_TREE_URL }} -b ${{ env.DEVICE_TREE_BRANCH }} ./${{ env.DEVICE_PATH }}
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
@@ -162,13 +136,23 @@ jobs:
         LATEST_COMMIT=$(git rev-parse --short=7 HEAD)
         echo "LATEST_COMMIT=$LATEST_COMMIT" >> $GITHUB_OUTPUT
         echo "Latest device tree commit: $LATEST_COMMIT"
-        /tmp/send_msg.sh "🌲 Device tree: [${LATEST_COMMIT}](${{ env.DEVICE_TREE_URL }}/tree/$LATEST_COMMIT)"
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
+    - name: Apply High-speed flash patches
+      run: |
+        SRC=${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}
+        (cd "$SRC" && repo manifest -r -o "$GITHUB_WORKSPACE/manifest-pinned.xml")
+        git config --global user.name "github-actions[bot]"
+        git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        # The Super size helper that High-speed flash calls is already in the official system/core
+        grep -q GrowBlockDevicesToLiveSize "$SRC/system/core/fs_mgr/liblp/include/liblp/builder.h"
+        git -C "$SRC/bootable/recovery" am "$GITHUB_WORKSPACE"/builder/patches/recovery/*.patch
+        git -C "$SRC/${{ env.DEVICE_PATH }}" am "$GITHUB_WORKSPACE"/builder/patches/device/*.patch
+
     - name: Set Swap Space
-      uses: pierotofy/set-swap-space@master
+      uses: pierotofy/set-swap-space@fc79b3f67fa8a838184ce84a674ca12238d2c761
       with:
-        swap-size-gb: 30
+        swap-size-gb: 20
 
     - name: Optimise swap priorities
       run: |
@@ -183,7 +167,6 @@ jobs:
 
     - name: Show system resources
       run: |
-        /tmp/send_msg.sh "📊 Checking runner resources..."
         echo "CPU cores:"
         nproc
         echo
@@ -196,7 +179,6 @@ jobs:
 
     - name: Building recovery
       run: |
-        /tmp/send_msg.sh "⚙️ Starting build for \`${{ env.DEVICE_NAME }}\`..."
         cd ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}
 
         set +e
@@ -302,7 +284,6 @@ jobs:
         trap 'kill "$RESOURCE_MONITOR_PID" 2>/dev/null || true' EXIT
 
         if ! mka adbd ${{ env.BUILD_TARGET }}image -j$(nproc --all); then
-          /tmp/send_msg.sh "❌ Build failed for \`${{ env.DEVICE_NAME }}\` (\`${{ env.DEVICE_TREE_BRANCH }}\`)\n🔗 [View Workflow Run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})"
           exit 1
         fi
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
@@ -313,14 +294,12 @@ jobs:
           echo "=== Compiler cache statistics ==="
           ccache_stats="$(ccache -s)"
           echo "$ccache_stats"
-          /tmp/send_msg.sh "📊 *Compiler cache statistics*\n\`$ccache_stats\`"
           echo "=== Compiler cache disk usage ==="
           du -sh "$CCACHE_DIR" 2>/dev/null || true
         fi
 
     - name: Show system resources post-build
       run: |
-        /tmp/send_msg.sh "📊 Checking runner resources after build..."
         echo "CPU cores:"
         nproc
         echo
@@ -339,13 +318,30 @@ jobs:
         key: ${{ env.MANIFEST_BRANCH }}-peridot-ccache
       continue-on-error: true
 
+    - name: Verify the result
+      run: |
+        cd ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}
+        ls -l recovery.img OrangeFox-*.img OrangeFox-*.zip
+        test "$(stat -c %s recovery.img)" -le 104857600
+        R=recovery/root
+        grep -aq tw_high_speed_flash "$R/system/bin/recovery"
+        grep -aq 'High-speed flash' "$R/system/bin/recovery"
+        grep -q tw_high_speed_flash "$R/twres/pages/install.xml"
+        grep -q high_speed_flash_chk "$R/twres/languages/en.xml"
+        test -x "$R/system/bin/otaripper"
+        sha256sum "$R/system/bin/otaripper" "$GITHUB_WORKSPACE/manifest-pinned.xml"
+        sha256sum recovery.img OrangeFox-*.img OrangeFox-*.zip | tee "$GITHUB_WORKSPACE/SHA256SUMS"
+
     - name: Upload to Release
+      if: ${{ !cancelled() }}
       uses: softprops/action-gh-release@v3
       with:
         files: |
           ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox-R*.img
           ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox-R*.zip
           ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/${{ env.BUILD_TARGET }}.img
+          manifest-pinned.xml
+          SHA256SUMS
         fail_on_unmatched_files: true
         name: ${{ env.DEVICE_NAME }}-${{ env.DEVICE_TREE_BRANCH }}-${{ steps.devtree_commit.outputs.LATEST_COMMIT }}
         tag_name: ${{ github.run_id }}
@@ -359,15 +355,3 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Notify Release
-      if: success()
-      run: |
-        RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/${{ github.run_id }}"
-        DEVICE_TREE_BROWSE_URL="${{ env.DEVICE_TREE_URL }}/tree/${{ steps.devtree_commit.outputs.LATEST_COMMIT }}"
-        RECOVERY_BROWSE_URL="https://gitlab.com/OrangeFox/bootable/Recovery/tree/${{ steps.recovery_commit.outputs.RECOVERY_COMMIT }}"
-        /tmp/send_msg.sh "📦 *Build complete!*\n🔗 [Download]($RELEASE_URL)\n🌲 Device tree branch: \`${{ env.DEVICE_TREE_BRANCH }}\`\n🌲 Device tree commit: [${{ steps.devtree_commit.outputs.LATEST_COMMIT }}]($DEVICE_TREE_BROWSE_URL)\n🔁 bootable/recovery commit: [${{ steps.recovery_commit.outputs.RECOVERY_COMMIT }}]($RECOVERY_BROWSE_URL)"
-
-    - name: Notify Workflow end
-      if: always()
-      run: |
-        /tmp/send_msg.sh "🏁 *Workflow ended*\n🔗 [View Workflow Run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})"

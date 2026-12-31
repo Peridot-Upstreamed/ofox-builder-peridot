@@ -1,0 +1,44 @@
+From 7768a51f92ce60e57251a1ece77b428848399729 Mon Sep 17 00:00:00 2001
+From: Khargosxh18 <khargosxh18@gmail.com>
+Date: Wed, 30 Sep 2026 19:20:01 +0000
+Subject: [PATCH 09/24] recovery: silence dumper output
+
+Add `-q` flag to payload-dumper-go to prevent terminal escape codes from spamming recovery.log,
+removing the need for the `dup2(/dev/null)` hack.
+
+Signed-off-by: Khargosxh18 <khargosxh18@gmail.com>
+---
+ twrpinstall/twinstall.cpp | 10 +---------
+ 1 file changed, 1 insertion(+), 9 deletions(-)
+
+diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
+index 435d323d..21c501a3 100755
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -880,6 +880,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 	const char* dumper_args[] = {
+ 		kHighSpeedDumperPath,
+ 		"-c", "8",
++		"-q", // Silence payload-dumper-go's terminal animation spam
+ 		"-p", joined_names.c_str(),
+ 		"-o", kHighSpeedLinkDir,
+ 		package.c_str(),
+@@ -889,15 +890,6 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 	int status = 0;
+ 	pid_t pid = fork();
+ 	if (pid == 0) {
+-		// silence the dumper's normal progress output, but leave stderr
+-		// alone -- it inherits recovery's own stderr, which goes to
+-		// recovery.log, so if the dumper crashes or hits a fatal error we
+-		// actually see why instead of just getting a bare nonzero exit code
+-		int null_fd = open("/dev/null", O_WRONLY);
+-		if (null_fd != -1) {
+-			dup2(null_fd, STDOUT_FILENO);
+-			close(null_fd);
+-		}
+ 		execv(dumper_args[0], const_cast<char**>(dumper_args));
+ 		_exit(127);
+ 	} else if (pid < 0) {
+-- 
+2.43.0
+

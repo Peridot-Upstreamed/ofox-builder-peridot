@@ -1,0 +1,77 @@
+From e308d4dc4e29237d73d3111c62b3df4d6e849e36 Mon Sep 17 00:00:00 2001
+From: Khargosxh18 <khargosxh18@gmail.com>
+Date: Thu, 1 Oct 2026 15:18:57 +0000
+Subject: [PATCH 13/24] recovery: dynamically detect logical partitions from
+ payload metadata
+
+Previously, the high-speed flash path relied on a hardcoded lookup table
+in `ResolveTargetPath` to determine if a partition was physical or
+logical (Super). This meant that any new or ROM-specific logical
+partitions (e.g., `mi_ext`, `odm_dlkm`) would fail to
+flash because they were missing from the table.
+
+This commit updates `ProbeHighSpeedPayload` to read the payload's
+`dynamic_partition_metadata` directly. If a partition is listed in a
+Super group by the payload but is missing from the hardcoded table, it
+is now safely treated as a logical partition with a default `/<name>`
+mount path.
+
+Additionally, it adds a critical safety check: if the hardcoded table
+explicitly marks a partition as physical, but the payload claims it
+belongs to a Super group, the probe now aborts. This prevents
+catastrophic misidentification where the recovery might attempt to
+treat a critical physical partition (like `boot` or `dtbo`) as a
+logical one.
+
+This makes the high-speed flash path much more future-proof and
+compatible with a wider variety of custom ROMs without requiring
+constant manual updates to the hardcoded partition lists.
+
+Signed-off-by: Khargosxh18 <khargosxh18@gmail.com>
+---
+ twrpinstall/twinstall.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
+index 612c4819..65fc6656 100755
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -649,6 +649,16 @@ bool ProbeHighSpeedPayload(const std::string& package_path, ZipArchiveHandle zip
+ 		return false;
+ 	}
+ 
++	// the payload itself says which partitions live in Super (any group's
++	// partition_names). that's authoritative, so ROM-specific logical
++	// partitions (mi_ext, odm_dlkm, ...) don't each need a hard-coded entry
++	std::set<std::string> logical_names;
++	if (manifest.has_dynamic_partition_metadata()) {
++		for (const auto& g : manifest.dynamic_partition_metadata().groups())
++			for (const auto& n : g.partition_names())
++				logical_names.insert(n);
++	}
++
+ 	for (const auto& part : manifest.partitions()) {
+ 		if (HighSpeedExcludedPartitions().count(part.partition_name())) {
+ 			LOGINFO("high-speed probe: skipping firmware partition '%s', flash it separately\n",
+@@ -667,6 +677,18 @@ bool ProbeHighSpeedPayload(const std::string& package_path, ZipArchiveHandle zip
+ 		HighSpeedPartitionPlan entry;
+ 		entry.name = part.partition_name();
+ 		entry.target_path = ResolveTargetPath(entry.name, &entry.is_logical);
++		if (entry.target_path.empty() && logical_names.count(entry.name)) {
++			// a Super partition that isn't in the hard-coded table
++			entry.target_path = "/" + entry.name;
++			entry.is_logical = true;
++			LOGINFO("high-speed probe: '%s' isn't in the built-in table, but the payload lists it in a Super group -- treating it as a logical partition\n",
++				entry.name.c_str());
++		} else if (!entry.target_path.empty() && !entry.is_logical && logical_names.count(entry.name)) {
++			// the table says physical, the payload says Super -- don't guess
++			LOGERR("high-speed probe: '%s' is a physical partition here but the payload lists it in a Super group, stopping rather than guess\n",
++				entry.name.c_str());
++			return false;
++		}
+ 		entry.expanded_size = part.new_partition_info().size();
+ 		if (entry.target_path.empty()) {
+ 			LOGERR("high-speed probe: don't know where partition '%s' should be flashed, stopping rather than guess\n",
+-- 
+2.43.0
+

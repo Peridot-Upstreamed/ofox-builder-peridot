@@ -1,3 +1,15 @@
+# OrangeFox with High-speed flash for peridot
+
+Private builder, based on AzzyC/Action-OFRP-Builder. Each run syncs the latest official OrangeFox `fox_16.0`
+and the official peridot tree (gitlab.com/OrangeFox/device/peridot_new, `fox_14.1`), then applies:
+
+- `patches/recovery`: 24 commits from khargosxh18/android_bootable_recovery_fox (branch `17`)
+- `patches/device`: the `otaripper` program from khargosxh18/twrp_device_tree_peridot
+
+Run it from Actions > Recovery Build. The files are attached to a release in this repository.
+
+---
+
 # Build Recovery using Github Actions
 
 - Support OrangeFox, [TWRP](https://github.com/azwhikaru/Action-TWRP-Builder) is here

@@ -1,0 +1,28 @@
+From 0979ea5eab40787e3beae3aa8c1fa0c38d5392ff Mon Sep 17 00:00:00 2001
+From: Khargosxh18 <khargosxh18@gmail.com>
+Date: Wed, 30 Sep 2026 13:14:31 +0000
+Subject: [PATCH 08/24] partitionmanager: Fix Partition namespace collision
+
+Use `auto` type deduction for `builder->AddPartition()` to avoid a compilation error caused by colliding with `std::partition`.
+
+Signed-off-by: Khargosxh18 <khargosxh18@gmail.com>
+---
+ partitionmanager.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index fcf01698..f4bc1721 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -3551,7 +3551,7 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
+ 
+ 	for (auto& kv : partitions) {
+ 		std::string pname = kv.first + slot_suffix;
+-		Partition* p = builder->AddPartition(pname, group_name, 0 /* LP_PARTITION_ATTR_NONE */);
++		auto* p = builder->AddPartition(pname, group_name, 0 /* LP_PARTITION_ATTR_NONE */);
+ 		if (!p || !builder->ResizePartition(p, kv.second)) {
+ 			LOGERR("Unable to add/size partition '%s' at %llu bytes\n",
+ 				pname.c_str(), (unsigned long long)kv.second);
+-- 
+2.43.0
+

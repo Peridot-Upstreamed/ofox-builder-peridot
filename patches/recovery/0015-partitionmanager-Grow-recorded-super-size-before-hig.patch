@@ -1,0 +1,43 @@
+From 8dbfaec92458a5fd20ac5a2bbb900c903517461c Mon Sep 17 00:00:00 2001
+From: Khargosxh18 <khargosxh18@gmail.com>
+Date: Fri, 2 Oct 2026 15:59:45 +0000
+Subject: [PATCH 15/24] partitionmanager: Grow recorded super size before
+ high-speed rebuild
+
+A ported ROM flashes a raw super image whose table can record a smaller
+super size than the real device. The high-speed rebuild then runs out of
+room (for example "Unable to add/size partition 'odm_b'") even though
+the device has enough space, and a super reset was needed to recover.
+
+Call MetadataBuilder::GrowBlockDevicesToLiveSize right after the
+metadata is read, so the layout can use the whole device. The size only
+grows and never shrinks.
+
+Depends on: liblp: Add GrowBlockDevicesToLiveSize
+
+Signed-off-by: Khargosxh18 <khargosxh18@gmail.com>
+---
+ partitionmanager.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index 2bdfca15..b01db1f6 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -3511,6 +3511,13 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
+ 		return false;
+ 	}
+ 
++	// A ported ROM flashes a raw super image, which carries its own table
++	// and can say the super is smaller than it really is. Raise the
++	// recorded size to the real device size so the layout below can use
++	// all of it. This only grows the size and never shrinks it.
++	if (builder->GrowBlockDevicesToLiveSize(android::fs_mgr::PartitionOpener()))
++		LOGINFO("Super: raised the recorded size to the real device size\n");
++
+ 	// every partition we're about to flash should already be in one
+ 	// group -- find it off the first one that still exists in the
+ 	// current table
+-- 
+2.43.0
+
