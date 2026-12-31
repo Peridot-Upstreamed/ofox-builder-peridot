@@ -7,7 +7,8 @@ DEST=$1; PINS=$2
 mkdir -p "$DEST"; cd "$DEST"
 df -h /
 repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0 </dev/null
-repo list -p > /tmp/all
+repo list -a -p > /tmp/all
+test "$(wc -l < /tmp/all)" -gt 300
 # The build reads the git history of these
 KEEP='^(bootable/recovery|vendor/recovery)$'
 
