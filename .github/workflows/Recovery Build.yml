@@ -65,7 +65,7 @@ jobs:
       TZ: Europe/London
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 4G
+      CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
 
     steps:
@@ -111,7 +111,12 @@ jobs:
         cd ${{ steps.pwd.outputs.workspace-folder }}
         git clone --depth=1 ${{ env.SYNC_URL }}
         cd sync
-        ./orangefox_sync.sh --branch ${{ env.MANIFEST_BRANCH }} --path ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}
+        if [[ "${{ env.MANIFEST_BRANCH }}" == "16.0" ]]; then
+          bash "$GITHUB_WORKSPACE/builder/sync-small-disk.sh" ${{ steps.pwd.outputs.workspace-folder }}/fox_16.0 "$GITHUB_WORKSPACE/source-commits.txt"
+        else
+          ./orangefox_sync.sh --branch ${{ env.MANIFEST_BRANCH }} --path ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}
+          touch "$GITHUB_WORKSPACE/source-commits.txt"
+        fi
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
     - name: Get latest bootable/recovery commit
@@ -141,7 +146,6 @@ jobs:
     - name: Apply High-speed flash patches
       run: |
         SRC=${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}
-        (cd "$SRC" && repo manifest -r -o "$GITHUB_WORKSPACE/manifest-pinned.xml")
         git config --global user.name "github-actions[bot]"
         git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
         # The Super size helper that High-speed flash calls is already in the official system/core
@@ -150,9 +154,20 @@ jobs:
         git -C "$SRC/${{ env.DEVICE_PATH }}" am "$GITHUB_WORKSPACE"/builder/patches/device/*.patch
 
     - name: Set Swap Space
-      uses: pierotofy/set-swap-space@fc79b3f67fa8a838184ce84a674ca12238d2c761
-      with:
-        swap-size-gb: 20
+      run: |
+        free -h; swapon --show; df -h /
+        avail=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+        # Leave 20 GB for the build output
+        size=$((avail - 20)); [ "$size" -gt 20 ] && size=20
+        if [ "$size" -lt 6 ]; then
+          echo "::error::Only ${avail} GB free after the sync, not enough for the build and swap."
+          exit 1
+        fi
+        sudo fallocate -l ${size}G /swapfile2
+        sudo chmod 600 /swapfile2
+        sudo mkswap /swapfile2
+        sudo swapon /swapfile2
+        free -h
 
     - name: Optimise swap priorities
       run: |
@@ -329,7 +344,7 @@ jobs:
         grep -q tw_high_speed_flash "$R/twres/pages/install.xml"
         grep -q high_speed_flash_chk "$R/twres/languages/en.xml"
         test -x "$R/system/bin/otaripper"
-        sha256sum "$R/system/bin/otaripper" "$GITHUB_WORKSPACE/manifest-pinned.xml"
+        sha256sum "$R/system/bin/otaripper" "$GITHUB_WORKSPACE/source-commits.txt"
         sha256sum recovery.img OrangeFox-*.img OrangeFox-*.zip | tee "$GITHUB_WORKSPACE/SHA256SUMS"
 
     - name: Upload to Release
@@ -340,7 +355,7 @@ jobs:
           ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox-R*.img
           ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox-R*.zip
           ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/${{ env.BUILD_TARGET }}.img
-          manifest-pinned.xml
+          source-commits.txt
           SHA256SUMS
         fail_on_unmatched_files: true
         name: ${{ env.DEVICE_NAME }}-${{ env.DEVICE_TREE_BRANCH }}-${{ steps.devtree_commit.outputs.LATEST_COMMIT }}
